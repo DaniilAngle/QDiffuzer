@@ -1,11 +1,16 @@
-# Alternative to a server: fuzz on GitHub Actions every 6 hours. State (the
-# dedup database) is carried between runs with actions/cache.
+# Fuzz on GitHub Actions. State (the dedup database) is carried between runs
+# with actions/cache. Manual runs only for now (Actions tab -> qfuzz -> Run
+# workflow); to fuzz continuously again, add back:
+#   schedule: [{cron: "17 */6 * * *"}]
 # Needs a repository secret QFUZZ_TOKEN (fine-grained PAT with issues:write
 # on the triage repo) and a variable QFUZZ_REPO (OWNER/REPO).
 name: qfuzz
 on:
-  schedule: [{cron: "17 */6 * * *"}]
   workflow_dispatch:
+    inputs:
+      hours:
+        description: "How long to fuzz (hours, max ~5.3)"
+        default: "1"
 
 concurrency: qfuzz
 
@@ -31,7 +36,7 @@ jobs:
         run: |
           mkdir -p qfuzz-data
           qfuzz --db qfuzz-data/qfuzz.db recheck ${QFUZZ_REPO:+--comment-repo "$QFUZZ_REPO"}
-          qfuzz --db qfuzz-data/qfuzz.db run --workers 3 --hours 5.3 --out qfuzz-data/findings \
+          qfuzz --db qfuzz-data/qfuzz.db run --workers 3 --hours "${{ inputs.hours }}"--out qfuzz-data/findings \
                 ${QFUZZ_REPO:+--auto-file "$QFUZZ_REPO" --label qfuzz --max-issues-per-day 3}
       - uses: actions/cache/save@v4
         if: always()

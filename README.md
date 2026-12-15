@@ -77,8 +77,10 @@ Findings that stop reproducing are marked `fixed`, and the filed issue gets a co
 - **Server or VM:** `docker build -t qfuzz . && docker run -d -v qfuzz-data:/data -e QFUZZ_REPO=you/qfuzz-triage -e GH_TOKEN=... qfuzz`.
   The container runs the adapter tests first, then `scripts/continuous.sh`, which loops forever: upgrade,
   recheck, then fuzz for 23.5 hours.
-- **GitHub Actions:** `.github/workflows/fuzz.yml` runs for 5.3 hours every 6 hours and keeps the dedup
-  database in the Actions cache. Set the `QFUZZ_TOKEN` secret and the `QFUZZ_REPO` variable.
+- **GitHub Actions:** `.github/workflows/fuzz.yml` keeps the dedup database in the Actions cache. The
+  schedule is currently **off**: start a run by hand from the Actions tab (Run workflow, choose the hours).
+  To run every 6 hours again, add `schedule: [{cron: "17 */6 * * *"}]` under `on:`. For issue filing,
+  set the `QFUZZ_TOKEN` secret and the `QFUZZ_REPO` variable.
 
 ### Issue-filing policy (recommended)
 

@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# qfuzz runtime state
+*.db
+*.db-wal
+*.db-shm
+findings/
+qfuzz-data/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

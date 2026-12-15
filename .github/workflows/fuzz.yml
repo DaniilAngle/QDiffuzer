@@ -1,0 +1,43 @@
+# Alternative to a server: fuzz on GitHub Actions every 6 hours. State (the
+# dedup database) is carried between runs with actions/cache.
+# Needs a repository secret QFUZZ_TOKEN (fine-grained PAT with issues:write
+# on the triage repo) and a variable QFUZZ_REPO (OWNER/REPO).
+name: qfuzz
+on:
+  schedule: [{cron: "17 */6 * * *"}]
+  workflow_dispatch:
+
+concurrency: qfuzz
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -e ".[compilers,dev]" && pip install -U qiskit pytket cirq-core
+      - run: python -m pytest -q
+      - uses: actions/cache/restore@v4
+        with:
+          path: qfuzz-data
+          key: qfuzz-state-${{ github.run_id }}
+          restore-keys: qfuzz-state-
+      - name: recheck + fuzz
+        env:
+          GH_TOKEN: ${{ secrets.QFUZZ_TOKEN }}
+          QFUZZ_REPO: ${{ vars.QFUZZ_REPO }}
+        run: |
+          mkdir -p qfuzz-data
+          qfuzz --db qfuzz-data/qfuzz.db recheck ${QFUZZ_REPO:+--comment-repo "$QFUZZ_REPO"}
+          qfuzz --db qfuzz-data/qfuzz.db run --workers 3 --hours 5.3 --out qfuzz-data/findings \
+                ${QFUZZ_REPO:+--auto-file "$QFUZZ_REPO" --label qfuzz --max-issues-per-day 3}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: qfuzz-data
+          key: qfuzz-state-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: findings, path: qfuzz-data/findings, if-no-files-found: ignore}

@@ -1,0 +1,182 @@
+"""qfuzz command line."""
+from __future__ import annotations
+
+import argparse
+import multiprocessing as mp
+import sys
+import time
+
+from . import backends
+from .fuzzer import FuzzConfig, Fuzzer, recheck
+from .generator import GenConfig
+from .store import Store
+
+
+def _fuzz_cfg(a) -> FuzzConfig:
+    return FuzzConfig(
+        backends=a.backends.split(","),
+        configs_per_circuit=a.configs_per_circuit,
+        tol=a.tol,
+        timeout=a.timeout,
+        reduce_budget=a.reduce_budget,
+        gen=GenConfig(min_qubits=a.min_qubits, max_qubits=a.max_qubits, max_gates=a.max_gates),
+        out_dir=a.out,
+    )
+
+
+def _filer(a, dry_run=False):
+    if not getattr(a, "auto_file", None):
+        return None
+    from .github import Filer
+    return Filer(a.auto_file, labels=a.label, max_per_day=a.max_issues_per_day, dry_run=dry_run)
+
+
+def _worker(idx, a, deadline):
+    store = Store(a.db)
+    fz = Fuzzer(_fuzz_cfg(a), store, seed=a.seed * 1000 + idx, worker=f"w{idx}", filer=_filer(a))
+    fz.run(max_cases=a.cases, deadline=deadline)
+
+
+def cmd_run(a):
+    avail = backends.available(a.backends.split(","))
+    missing = set(a.backends.split(",")) - set(avail)
+    if missing:
+        print(f"warning: not installed, skipping: {', '.join(sorted(missing))}", file=sys.stderr)
+    if not avail:
+        sys.exit("no backends available; pip install qiskit pytket cirq")
+    a.backends = ",".join(avail)
+    deadline = time.time() + a.hours * 3600 if a.hours else None
+    Store(a.db)  # create schema once
+    print(f"fuzzing {avail} with {a.workers} worker(s); findings -> {a.out}, db -> {a.db}")
+    if a.workers == 1:
+        _worker(0, a, deadline)
+        return
+    procs = [mp.get_context("spawn").Process(target=_worker, args=(i, a, deadline)) for i in range(a.workers)]
+    for p in procs:
+        p.start()
+    try:
+        while any(p.is_alive() for p in procs):
+            time.sleep(60)
+            c, k, f = Store(a.db).totals()
+            print(f"[{time.strftime('%H:%M:%S')}] circuits={c} compiles={k} failing-compiles={f} "
+                  f"findings={len(Store(a.db).list())}", flush=True)
+    except KeyboardInterrupt:
+        for p in procs:
+            p.terminate()
+
+
+def cmd_list(a):
+    for f in Store(a.db).list(a.status):
+        print(f"{f['sig']}  {f['status']:<14} hits={f['hits']:<4} {f['title']}"
+              + (f"  {f['issue_url']}" if f.get("issue_url") else ""))
+
+
+def cmd_show(a):
+    f = Store(a.db).get(a.sig)
+    if not f:
+        sys.exit("no unique finding with that signature prefix")
+    from . import report
+    print("# " + report.title(f) + "\n\n" + report.body(f))
+
+
+def cmd_file(a):
+    from .github import Filer
+    store = Store(a.db)
+    filer = Filer(a.repo, labels=a.label, max_per_day=a.max_issues_per_day, dry_run=a.dry_run)
+    targets = store.list("new") if a.all_new else [store.get(s) for s in a.sig]
+    for f in targets:
+        if f is None:
+            print("unknown signature", file=sys.stderr)
+            continue
+        url = filer.file(store, f)
+        print(f"{f['sig']}: {url or '(not filed: dry run or daily cap reached)'}")
+
+
+def cmd_recheck(a):
+    a.backends = ",".join(backends.ALL)
+    filer = None
+    if a.comment_repo:
+        from .github import Filer
+        filer = Filer(a.comment_repo)
+    print(recheck(Store(a.db), _fuzz_cfg(a), filer))
+
+
+def cmd_mark(a):
+    s = Store(a.db)
+    f = s.get(a.sig)
+    if not f:
+        sys.exit("unknown signature")
+    s.update(f["sig"], status=a.status)
+
+
+def cmd_backends(a):
+    for name, cls in backends.ALL.items():
+        if cls.available():
+            b = cls()
+            print(f"{name:8} available  {b.versions()}  configs: {', '.join(b.configs())}")
+        else:
+            print(f"{name:8} not installed")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="qfuzz", description="Differential fuzzer for quantum compilers")
+    p.add_argument("--db", default="qfuzz.db")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("run", help="fuzz (continuously by default)")
+    r.add_argument("--backends", default=",".join(backends.DEFAULT))
+    r.add_argument("--workers", type=int, default=max(1, mp.cpu_count() - 1))
+    r.add_argument("--hours", type=float, default=0, help="stop after this long (0 = forever)")
+    r.add_argument("--cases", type=int, default=None, help="circuits per worker (default unlimited)")
+    r.add_argument("--seed", type=int, default=int(time.time()))
+    r.add_argument("--min-qubits", type=int, default=1)
+    r.add_argument("--max-qubits", type=int, default=5)
+    r.add_argument("--max-gates", type=int, default=40)
+    r.add_argument("--configs-per-circuit", type=int, default=0)
+    r.add_argument("--tol", type=float, default=1e-5)
+    r.add_argument("--timeout", type=float, default=60)
+    r.add_argument("--reduce-budget", type=int, default=400)
+    r.add_argument("--out", default="findings")
+    r.add_argument("--auto-file", metavar="OWNER/REPO", help="file new findings as GitHub issues here")
+    r.add_argument("--label", action="append", default=[])
+    r.add_argument("--max-issues-per-day", type=int, default=3)
+    r.set_defaults(fn=cmd_run)
+
+    l = sub.add_parser("list", help="list findings")
+    l.add_argument("--status")
+    l.set_defaults(fn=cmd_list)
+
+    s = sub.add_parser("show", help="print the issue draft for a finding")
+    s.add_argument("sig")
+    s.set_defaults(fn=cmd_show)
+
+    f = sub.add_parser("file", help="file findings as GitHub issues (uses gh)")
+    f.add_argument("sig", nargs="*")
+    f.add_argument("--all-new", action="store_true")
+    f.add_argument("--repo", required=True, metavar="OWNER/REPO")
+    f.add_argument("--label", action="append", default=[])
+    f.add_argument("--max-issues-per-day", type=int, default=10)
+    f.add_argument("--dry-run", action="store_true")
+    f.set_defaults(fn=cmd_file)
+
+    c = sub.add_parser("recheck", help="replay open findings on installed versions; mark fixed ones")
+    c.add_argument("--comment-repo", help="also comment on filed issues that are fixed")
+    c.add_argument("--tol", type=float, default=1e-5)
+    c.add_argument("--timeout", type=float, default=60)
+    c.set_defaults(fn=cmd_recheck, configs_per_circuit=0, reduce_budget=0, min_qubits=1,
+                   max_qubits=5, max_gates=40, out="findings")
+
+    m = sub.add_parser("mark", help="set a finding's status")
+    m.add_argument("sig")
+    m.add_argument("status", choices=["new", "suspect", "filed", "fixed", "false-positive", "wontfix"])
+    m.set_defaults(fn=cmd_mark)
+
+    b = sub.add_parser("backends", help="show installed compilers and configs")
+    b.set_defaults(fn=cmd_backends)
+
+    a = p.parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

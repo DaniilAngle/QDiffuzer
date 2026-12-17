@@ -80,6 +80,24 @@ crashes become findings instead of killing the fuzzer.
 - **Repros don't need qfuzz.** Each issue includes a script that uses only the compiler's own library and its
   own equivalence check, such as `Operator.from_circuit(out).equiv(...)` for Qiskit.
 
+## Would it show on real hardware? (noisy simulation)
+
+`pip install -e ".[noisy]"`, then `qfuzz noisy` (all `new` mismatches) or `qfuzz noisy <sig> ...`.
+
+For each finding it runs two circuits: the miscompiled output and a *control*, which is the same compiler
+and pipeline applied to the circuit with its near-special angles rounded (a correct compilation of almost
+exactly the same circuit, so the gates and the noise are similar). If no such control exists, the
+uncompiled original is used. Both are wrapped in
+single-qubit input and measurement rotations, chosen in simulation to make their outcome distributions as
+different as possible. Many miscompilations are pure phase errors, invisible from |0…0⟩ measured in Z. Both
+are compiled for an IBM device's native gates at `optimization_level=0`, so nothing re-optimizes the bug away,
+and run on that device's recorded noise model (`--device fake_fez` by default). The output lists the ideal and
+noisy total variation distance, the run-to-run noise floor, how far the noise alone moves the distribution, a
+chi-square p-value, and a verdict. It reports `visible` only if the difference is significant and the bug
+itself (the noiseless difference) explains at least half of it. It reports `noise-dominated` when the two
+circuits mainly differ because their native gate counts, and so their noise, differ. The experiment
+circuits are saved to `noisy/` (`.qpy`) for a real-hardware run.
+
 ## Running continuously
 
 There are two options, and both re-check open findings against newly upgraded compiler versions each day.

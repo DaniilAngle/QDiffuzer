@@ -110,6 +110,39 @@ def cmd_relabel(a):
     print(dict(Counter(res.values())) or "nothing to label")
 
 
+def cmd_noisy(a):
+    try:
+        from .noisy import run_finding
+    except ImportError as e:  # pragma: no cover
+        sys.exit(f"{e}; install the extras: pip install -e \".[noisy]\"")
+    store = Store(a.db)
+    if a.sig:
+        targets = [store.get(s) for s in a.sig]
+    else:
+        targets = [f for f in store.list(a.status) if f["kind"] == "mismatch"
+                   and (not a.label or f.get("label") == a.label)]
+    print(f"device={a.device} shots={a.shots}x{a.repeats} per circuit; bug vs control "
+          f"(same pipeline on rounded angles, else the original); "
+          f"visible = chi-square p < 1e-3, difference > noise floor + 5 sd, and the ideal (bug-only) "
+          f"difference explains >= half of it; noise-dominated = significant but mostly gate-count noise")
+    print(f"{'sig':13} {'backend':7} {'label':14} {'n':>2} {'ctrl':4} {'ideal':>7} {'noisy':>7} {'floor':>7} "
+          f"{'dev.err':>7} {'p-value':>8} {'2q C/B':>7}  verdict")
+    for f in targets:
+        if f is None:
+            print("unknown signature", file=sys.stderr)
+            continue
+        try:
+            r = run_finding(f, a.device, a.shots, a.repeats, a.seed, a.save)
+        except Exception as e:  # keep going on one bad case
+            print(f"{f['sig']:13} error: {type(e).__name__}: {e}")
+            continue
+        ctrl = "same" if r.control.startswith("same") else "orig"
+        print(f"{r.sig:13} {r.backend:7} {r.label or '-':14} {r.n_qubits:>2} {ctrl:4} {r.ideal_tvd:7.4f} "
+              f"{r.noisy_tvd:7.4f} {r.noise_floor:7.4f} {r.noise_distortion:7.4f} {r.p_value:8.1e} "
+              f"{r.two_qubit_gates[0]:>3}/{r.two_qubit_gates[1]:<3}  {r.verdict.upper() if r.visible else r.verdict}",
+              flush=True)
+
+
 def cmd_mark(a):
     s = Store(a.db)
     f = s.get(a.sig)
@@ -188,6 +221,18 @@ def main(argv=None):
     rl.add_argument("--timeout", type=float, default=60)
     rl.set_defaults(fn=cmd_relabel, configs_per_circuit=0, reduce_budget=0, min_qubits=1,
                     max_qubits=5, max_gates=40, out="findings", backends="qiskit")
+
+    nz = sub.add_parser("noisy", help="would a mismatch be visible on real hardware? (noisy simulation)")
+    nz.add_argument("sig", nargs="*", help="findings to test (default: all mismatches with --status)")
+    nz.add_argument("--status", default="new")
+    nz.add_argument("--label", choices=LABELS)
+    nz.add_argument("--device", default="fake_fez", help="IBM fake backend whose noise model to use")
+    nz.add_argument("--shots", type=int, default=20000)
+    nz.add_argument("--repeats", type=int, default=4)
+    nz.add_argument("--seed", type=int, default=0)
+    nz.add_argument("--save", metavar="DIR", default="noisy",
+                    help="write experiment circuits (.qpy) + results (.json) here for a later hardware run")
+    nz.set_defaults(fn=cmd_noisy)
 
     b = sub.add_parser("backends", help="show installed compilers and configs")
     b.set_defaults(fn=cmd_backends)

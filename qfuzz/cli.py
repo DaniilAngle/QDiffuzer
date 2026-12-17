@@ -7,7 +7,8 @@ import sys
 import time
 
 from . import backends
-from .fuzzer import FuzzConfig, Fuzzer, recheck
+from .fuzzer import FuzzConfig, Fuzzer, recheck, relabel
+from .triage import LABELS
 from .generator import GenConfig
 from .store import Store
 
@@ -67,7 +68,9 @@ def cmd_run(a):
 
 def cmd_list(a):
     for f in Store(a.db).list(a.status):
-        print(f"{f['sig']}  {f['status']:<14} hits={f['hits']:<4} {f['title']}"
+        if a.label and f.get("label") != a.label:
+            continue
+        print(f"{f['sig']}  {f['status']:<14} {f.get('label') or '-':<13} hits={f['hits']:<4} {f['title']}"
               + (f"  {f['issue_url']}" if f.get("issue_url") else ""))
 
 
@@ -99,6 +102,12 @@ def cmd_recheck(a):
         from .github import Filer
         filer = Filer(a.comment_repo)
     print(recheck(Store(a.db), _fuzz_cfg(a), filer))
+
+
+def cmd_relabel(a):
+    from collections import Counter
+    res = relabel(Store(a.db), _fuzz_cfg(a), everything=a.all)
+    print(dict(Counter(res.values())) or "nothing to label")
 
 
 def cmd_mark(a):
@@ -144,6 +153,7 @@ def main(argv=None):
 
     l = sub.add_parser("list", help="list findings")
     l.add_argument("--status")
+    l.add_argument("--label", choices=LABELS)
     l.set_defaults(fn=cmd_list)
 
     s = sub.add_parser("show", help="print the issue draft for a finding")
@@ -168,8 +178,16 @@ def main(argv=None):
 
     m = sub.add_parser("mark", help="set a finding's status")
     m.add_argument("sig")
-    m.add_argument("status", choices=["new", "suspect", "filed", "fixed", "false-positive", "wontfix"])
+    m.add_argument("status", choices=["new", "suspect", "approximation", "filed", "fixed",
+                                      "false-positive", "wontfix"])
     m.set_defaults(fn=cmd_mark)
+
+    rl = sub.add_parser("relabel", help="auto-label existing mismatch findings (approximation vs real bug)")
+    rl.add_argument("--all", action="store_true", help="also redo findings that already have a label")
+    rl.add_argument("--tol", type=float, default=1e-5)
+    rl.add_argument("--timeout", type=float, default=60)
+    rl.set_defaults(fn=cmd_relabel, configs_per_circuit=0, reduce_budget=0, min_qubits=1,
+                    max_qubits=5, max_gates=40, out="findings", backends="qiskit")
 
     b = sub.add_parser("backends", help="show installed compilers and configs")
     b.set_defaults(fn=cmd_backends)

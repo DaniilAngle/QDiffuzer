@@ -22,3 +22,4 @@ qfuzz-data/
 .vscode/
 .DS_Store
 Thumbs.db
+*.db.bak*

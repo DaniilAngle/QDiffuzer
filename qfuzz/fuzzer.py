@@ -7,7 +7,7 @@ import random
 import time
 from dataclasses import dataclass, field
 
-from . import backends, report
+from . import backends, report, triage
 from .circuit import Circuit
 from .executor import Executor, Outcome, normalize_message
 from .generator import GenConfig, Generator
@@ -40,9 +40,12 @@ FAMILY = {
 }
 
 
-def signature(backend: str, out: Outcome, minimized: Circuit, failing_configs=()) -> str:
+def signature(backend: str, out: Outcome, minimized: Circuit, failing_configs=(), label: str = "") -> str:
     fams = ",".join(sorted({FAMILY.get(g, g) for g in minimized.gate_counts()}))
-    if out.kind == "crash":
+    if label == triage.APPROXIMATION:
+        # One bucket per compiler: these are all the same tolerance behaviour.
+        key = f"{backend}|mismatch|{triage.APPROXIMATION}"
+    elif out.kind == "crash":
         key = f"{backend}|crash|{out.exc_type}|{out.frame}|{normalize_message(out.detail)}"
     elif out.kind == "mismatch":
         key = f"{backend}|mismatch|{','.join(sorted(failing_configs))}|{fams}"
@@ -143,7 +146,11 @@ class Fuzzer:
         b = self.backends[backend]
         per_config = {c: self.exe.run(backend, c, minimized, cseed, tol).kind for c in b.configs()}
         failing = [c for c, k in per_config.items() if k == final.kind]
-        sig = signature(backend, final, minimized, failing)
+        lab = None
+        if final.kind == "mismatch":
+            lab = triage.classify(final.distance, minimized,
+                                  lambda c: self.exe.run(backend, config, c, cseed, tol).kind == "ok")
+        sig = signature(backend, final, minimized, failing, lab.label if lab else "")
         if self.store.seen(sig):
             self.store.hit(sig)
             return None
@@ -171,15 +178,21 @@ class Fuzzer:
             everything = list(per_config.values()) + list(cross.values())
             if everything and all(k == "mismatch" for k in everything):
                 status = "suspect"   # every compiler 'fails': likely a fuzzer-side gate definition bug
+        if status == "new" and lab and lab.label == triage.APPROXIMATION:
+            status = "approximation"   # tolerance behaviour: kept for the record, never filed
 
         f = dict(sig=sig, backend=backend, kind=final.kind, status=status,
+                 label=lab.label if lab else None,
+                 amplification=lab.amplification if lab else None,
+                 label_note=lab.note if lab else None,
                  detail=final.detail, hint=final.hint, configs=per_config, cross=cross,
                  versions=self.versions, seed=seed, compile_seed=cseed, trigger_config=config,
                  original=circ.to_json(), minimized=minimized.to_json())
         f["title"] = report.title(f)
         f["report_dir"] = report.write(f, self.cfg.out_dir)
         self.store.add(**f)
-        self.log(f"[{self.worker}] NEW {status} {sig}: {f['title']}  -> {f['report_dir']}")
+        tag = f" [{lab.label}]" if lab else ""
+        self.log(f"[{self.worker}] NEW {status}{tag} {sig}: {f['title']}  -> {f['report_dir']}")
 
         if self.filer and status == "new":
             try:
@@ -189,6 +202,39 @@ class Fuzzer:
             except Exception as e:  # filing problems must not stop fuzzing
                 self.log(f"[{self.worker}] filing failed for {sig}: {e}")
         return sig
+
+
+def relabel(store: Store, cfg: FuzzConfig, everything: bool = False, log=print) -> dict:
+    """Auto-label existing mismatch findings (e.g. from before labelling existed).
+    By default only unlabelled ones; `everything` redoes all. Signatures are kept;
+    a "new" finding labelled approximation moves to status "approximation"."""
+    exe = Executor(cfg.timeout)
+    res = {}
+    try:
+        for f in store.list():
+            if f["kind"] != "mismatch" or (f.get("label") and not everything):
+                continue
+            if not backends.ALL[f["backend"]].available():
+                continue
+            c = Circuit.from_json(f["minimized"])
+            out = exe.run(f["backend"], f["trigger_config"], c, f["compile_seed"], cfg.tol)
+            if out.kind != "mismatch":
+                log(f"{f['sig']} no longer mismatches ({out.kind}); left unlabelled, run recheck")
+                continue
+            lab = triage.classify(out.distance, c, lambda x: exe.run(
+                f["backend"], f["trigger_config"], x, f["compile_seed"], cfg.tol).kind == "ok")
+            upd = dict(label=lab.label, amplification=lab.amplification, label_note=lab.note)
+            if lab.label == triage.APPROXIMATION and f["status"] == "new":
+                upd["status"] = "approximation"
+            elif lab.label != triage.APPROXIMATION and f["status"] == "approximation":
+                upd["status"] = "new"
+            store.update(f["sig"], **upd)
+            res[f["sig"]] = lab.label
+            amp = f"{lab.amplification:.3g}" if lab.amplification is not None else "-"
+            log(f"{f['sig']}  {f['backend']:6} {lab.label:13} amplification={amp}")
+    finally:
+        exe.close()
+    return res
 
 
 def recheck(store: Store, cfg: FuzzConfig, filer=None, log=print) -> dict:

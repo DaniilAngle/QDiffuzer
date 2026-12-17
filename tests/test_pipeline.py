@@ -30,7 +30,14 @@ def test_fuzzer_finds_all_planted_bugs(tmp_path):
     assert all(f["backend"] == "mutant" for f in findings), "refopt must have no false positives"
     found_bugs = {c for f in findings for c, k in f["configs"].items() if k == "mismatch"}
     assert found_bugs == set(backends.get("mutant").configs())
-    assert all(f["status"] == "new" for f in findings)
+    # drop_small (drops rotations < 1e-3) is exactly tolerance behaviour -> one approximation
+    # bucket; the two real miscompilations stay "new" and are never labelled approximation.
+    approx = [f for f in findings if f["label"] == "approximation"]
+    assert len(approx) == 1 and approx[0]["status"] == "approximation"
+    assert approx[0]["trigger_config"] == "drop_small"
+    real = [f for f in findings if f["label"] != "approximation"]
+    assert {f["trigger_config"] for f in real} == {"rz_through_target", "wrap_mod_pi"}
+    assert all(f["status"] == "new" for f in real)
     assert sum(f["hits"] for f in findings) > len(findings)          # dedup happened
     for f in findings:
         assert len(Circuit.from_json(f["minimized"])) <= 6

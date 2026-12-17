@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS findings (
     sig          TEXT PRIMARY KEY,
     backend      TEXT NOT NULL,
     kind         TEXT NOT NULL,
-    status       TEXT NOT NULL DEFAULT 'new',  -- new|suspect|filed|fixed|false-positive|wontfix
+    status       TEXT NOT NULL DEFAULT 'new',  -- new|suspect|approximation|filed|fixed|false-positive|wontfix
     title        TEXT,
     detail       TEXT,
     hint         TEXT,
@@ -29,7 +29,10 @@ CREATE TABLE IF NOT EXISTS findings (
     last_seen    REAL,
     hits         INTEGER DEFAULT 1,
     filed_at     REAL,
-    fixed_in     TEXT
+    fixed_in     TEXT,
+    label        TEXT,      -- auto triage: approximation|tolerance-bug|miscompile (mismatches only)
+    amplification REAL,     -- error distance / largest near-special angle offset
+    label_note   TEXT
 );
 CREATE TABLE IF NOT EXISTS stats (
     worker   TEXT PRIMARY KEY,
@@ -44,7 +47,18 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        self._migrate()
         self.db.commit()
+
+    def _migrate(self):
+        """Add columns introduced after a database was created."""
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(findings)")}
+        for col, typ in (("label", "TEXT"), ("amplification", "REAL"), ("label_note", "TEXT")):
+            if col not in have:
+                try:
+                    self.db.execute(f"ALTER TABLE findings ADD COLUMN {col} {typ}")
+                except sqlite3.OperationalError:
+                    pass  # another worker process added it first
 
     def seen(self, sig: str) -> bool:
         return self.db.execute("SELECT 1 FROM findings WHERE sig=?", (sig,)).fetchone() is not None

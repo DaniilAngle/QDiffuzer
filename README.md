@@ -66,6 +66,17 @@ crashes become findings instead of killing the fuzzer.
 - **False-positive guards.** Each finding is re-run in a brand-new process. If it doesn't reproduce, it is
   marked `suspect`. It is also marked `suspect` if *every* compiler and config "fails" on it, because that
   almost always means a gate-definition bug in qfuzz itself. Suspect findings are never filed automatically.
+- **Auto-labelling of mismatches** (`qfuzz/triage.py`). Optimizers deliberately drop rotations that are
+  almost the identity, which shows up as small mismatches. Each mismatch gets a label:
+  - `approximation`: the error is at most 2× the largest near-special angle offset (an angle within 1e-3
+    of a multiple of π/4), and rounding those angles makes the case pass. Enlarging the offsets (×100, at
+    most 0.05 rad) must also make it pass: the compiler handles real rotations and only drops tiny ones.
+    These get status `approximation`, are collected in one bucket per compiler, and are never filed.
+  - `tolerance-bug`: rounding the near-special angles fixes it, but the error is far larger than the offsets
+    (e.g. π − 1e-10 treated as π in one place and not another). A real bug.
+  - `miscompile`: anything else.
+
+  `qfuzz list --label tolerance-bug` filters by label. `qfuzz relabel` labels findings from older databases.
 - **Repros don't need qfuzz.** Each issue includes a script that uses only the compiler's own library and its
   own equivalence check, such as `Operator.from_circuit(out).equiv(...)` for Qiskit.
 
@@ -117,6 +128,7 @@ qfuzz/generator.py   random/pattern circuit generation
 qfuzz/backends/      qiskit, tket, cirq adapters; refopt (reference), mutant + faulty (self-tests)
 qfuzz/executor.py    sandboxed worker with timeout / crash capture
 qfuzz/reducer.py     delta debugging + angle simplification
+qfuzz/triage.py      auto-labels mismatches: approximation / tolerance-bug / miscompile
 qfuzz/fuzzer.py      loop, characterization, dedup, recheck
 qfuzz/report.py      issue drafts;  qfuzz/github.py  gh-based filing
 ```

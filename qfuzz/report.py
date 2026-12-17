@@ -37,6 +37,8 @@ def body(f: dict) -> str:
     else:
         detail_block = detail
     hint = f"\n\nTriage hint: {f['hint']}" if f.get("hint") else ""
+    if f.get("label"):
+        hint += f"\n\nAuto-label: **{f['label']}**" + (f" ({f['label_note']})" if f.get("label_note") else "")
     return f"""### Summary
 
 `{f['backend']}` with configuration `{f['trigger_config']}` {KIND_TEXT[f['kind']]}.
